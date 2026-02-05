@@ -541,13 +541,13 @@ function Settings({ isOpen, onClose, projects = [], initialTab = 'agents' }) {
         setAllowedTools(settings.allowedTools || []);
         setDisallowedTools(settings.disallowedTools || []);
         setSkipPermissions(settings.skipPermissions || false);
-        setProjectSortOrder(settings.projectSortOrder || 'name');
+        setProjectSortOrder(settings.projectSortOrder || 'date');
       } else {
         // Set defaults
         setAllowedTools([]);
         setDisallowedTools([]);
         setSkipPermissions(false);
-        setProjectSortOrder('name');
+        setProjectSortOrder('date');
       }
       
       // Load Cursor settings from localStorage

@@ -34,6 +34,8 @@ const ProjectCreationWizard = ({ onClose, onProjectCreated }) => {
   const [newFolderName, setNewFolderName] = useState('');
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [cloneProgress, setCloneProgress] = useState('');
+  const [availableDrives, setAvailableDrives] = useState([]);
+  const [loadingDrives, setLoadingDrives] = useState(false);
 
   // Load available GitHub tokens when needed
   useEffect(() => {
@@ -204,9 +206,26 @@ const ProjectCreationWizard = ({ onClose, onProjectCreated }) => {
     setShowPathDropdown(false);
   };
 
+  const loadDrives = async () => {
+    try {
+      setLoadingDrives(true);
+      const response = await api.getDrives();
+      const data = await response.json();
+      setAvailableDrives(data.drives || []);
+    } catch (error) {
+      console.error('Error loading drives:', error);
+      setAvailableDrives([]);
+    } finally {
+      setLoadingDrives(false);
+    }
+  };
+
   const openFolderBrowser = async () => {
     setShowFolderBrowser(true);
-    await loadBrowserFolders('~');
+    await Promise.all([
+      loadBrowserFolders('~'),
+      loadDrives()
+    ]);
   };
 
   const loadBrowserFolders = async (path) => {
@@ -702,6 +721,29 @@ const ProjectCreationWizard = ({ onClose, onProjectCreated }) => {
                 <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
                   Select Folder
                 </h3>
+                {/* Drive selector */}
+                {availableDrives.length > 1 && (
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        navigateToFolder(e.target.value);
+                      }
+                    }}
+                    className="ml-2 px-3 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 border border-gray-300 dark:border-gray-600 rounded-md text-gray-700 dark:text-gray-300 cursor-pointer min-w-[120px] appearance-none bg-no-repeat bg-right pr-8"
+                    style={{
+                      backgroundImage: `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%236b7280' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='6 9 12 15 18 9'%3E%3C/polyline%3E%3C/svg%3E")`,
+                      backgroundPosition: 'right 8px center'
+                    }}
+                  >
+                    <option value="">Switch Drive</option>
+                    {availableDrives.map((drive) => (
+                      <option key={drive.letter} value={drive.path}>
+                        {drive.letter} {drive.label !== drive.letter ? `(${drive.label})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <button

@@ -158,6 +158,9 @@ export const api = {
     return authenticatedFetch(`/api/browse-filesystem?${params}`);
   },
 
+  // Get available drives (Windows) or root (Unix)
+  getDrives: () => authenticatedFetch('/api/drives'),
+
   createFolder: (folderPath) =>
     authenticatedFetch('/api/create-folder', {
       method: 'POST',

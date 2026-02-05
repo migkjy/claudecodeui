@@ -30,6 +30,7 @@
     "preview": "vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "start": "npm run build && npm run server",
+    "prod": "powershell -ExecutionPolicy Bypass -File start-tunnel.ps1",
     "release": "./release.sh"
   },
   "keywords": [

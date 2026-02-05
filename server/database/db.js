@@ -190,6 +190,39 @@ const userDb = {
     } catch (err) {
       throw err;
     }
+  },
+
+  // Update user password
+  updatePassword: (username, passwordHash) => {
+    try {
+      const stmt = db.prepare('UPDATE users SET password_hash = ? WHERE username = ?');
+      return stmt.run(passwordHash, username);
+    } catch (err) {
+      throw err;
+    }
+  },
+
+  // Update or create user from environment variables
+  syncFromEnv: async (username, password) => {
+    try {
+      const bcrypt = await import('bcrypt');
+      const passwordHash = await bcrypt.default.hash(password, 12);
+
+      const existingUser = userDb.getUserByUsername(username);
+      if (existingUser) {
+        // Update existing user's password
+        userDb.updatePassword(username, passwordHash);
+        console.log(`${c.info('[AUTH]')} Updated credentials for user: ${username}`);
+      } else if (!userDb.hasUsers()) {
+        // Create new user if no users exist
+        userDb.createUser(username, passwordHash);
+        console.log(`${c.info('[AUTH]')} Created user from env: ${username}`);
+      } else {
+        console.log(`${c.dim('[AUTH]')} User '${username}' not found, skipping env sync`);
+      }
+    } catch (err) {
+      console.error('Error syncing user from env:', err.message);
+    }
   }
 };
 

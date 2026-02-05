@@ -15,6 +15,10 @@ function sanitizeGitError(message, token) {
 // Configure allowed workspace root (defaults to user's home directory)
 export const WORKSPACES_ROOT = process.env.WORKSPACES_ROOT || os.homedir();
 
+// Whether to allow access to any drive (Windows) or outside WORKSPACES_ROOT
+// Set to 'true' to enable multi-drive access
+export const ALLOW_ALL_DRIVES = process.env.ALLOW_ALL_DRIVES !== 'false'; // Default: true
+
 // System-critical paths that should never be used as workspace directories
 export const FORBIDDEN_PATHS = [
   // Unix
@@ -110,16 +114,20 @@ export async function validateWorkspacePath(requestedPath) {
       }
     }
 
-    // Resolve the workspace root to its real path
-    const resolvedWorkspaceRoot = await fs.realpath(WORKSPACES_ROOT);
+    // If ALLOW_ALL_DRIVES is enabled, skip the workspace root check
+    // This allows users to access any drive on Windows or any path on Unix
+    if (!ALLOW_ALL_DRIVES) {
+      // Resolve the workspace root to its real path
+      const resolvedWorkspaceRoot = await fs.realpath(WORKSPACES_ROOT);
 
-    // Ensure the resolved path is contained within the allowed workspace root
-    if (!realPath.startsWith(resolvedWorkspaceRoot + path.sep) &&
-        realPath !== resolvedWorkspaceRoot) {
-      return {
-        valid: false,
-        error: `Workspace path must be within the allowed workspace root: ${WORKSPACES_ROOT}`
-      };
+      // Ensure the resolved path is contained within the allowed workspace root
+      if (!realPath.startsWith(resolvedWorkspaceRoot + path.sep) &&
+          realPath !== resolvedWorkspaceRoot) {
+        return {
+          valid: false,
+          error: `Workspace path must be within the allowed workspace root: ${WORKSPACES_ROOT}`
+        };
+      }
     }
 
     // Additional symlink check for existing paths

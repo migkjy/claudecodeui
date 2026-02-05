@@ -171,7 +171,8 @@
     },
     "messages": {
       "showingOf": "Showing {{shown}} of {{total}} messages",
-      "scrollToLoad": "Scroll up to load more",
+      "loadOlder": "Load older messages",
+      "loadOlderWithCount": "Load older messages ({{shown}}/{{total}})",
       "showingLast": "Showing last {{count}} messages ({{total}} total)",
       "loadEarlier": "Load earlier messages"
     }

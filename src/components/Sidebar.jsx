@@ -74,7 +74,7 @@ function Sidebar({
   const [additionalSessions, setAdditionalSessions] = useState({});
   const [initialSessionsLoaded, setInitialSessionsLoaded] = useState(new Set());
   const [currentTime, setCurrentTime] = useState(new Date());
-  const [projectSortOrder, setProjectSortOrder] = useState('name');
+  const [projectSortOrder, setProjectSortOrder] = useState('date');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [editingSession, setEditingSession] = useState(null);
   const [editingSessionName, setEditingSessionName] = useState('');
@@ -240,6 +240,14 @@ function Sidebar({
     return [...claudeSessions, ...cursorSessions, ...codexSessions].sort((a, b) => normalizeDate(b) - normalizeDate(a));
   };
 
+  // Helper function to extract project folder name from full path
+  const getProjectFolderName = (path) => {
+    if (!path) return '';
+    // Handle both Windows (E:\path\to\folder) and Unix (/path/to/folder) paths
+    const parts = path.split(/[/\\]/);
+    return parts[parts.length - 1] || parts[parts.length - 2] || path;
+  };
+
   // Helper function to get the last activity date for a project
   const getProjectLastActivity = (project) => {
     const allSessions = getAllSessions(project);
@@ -279,7 +287,7 @@ function Sidebar({
 
   const startEditing = (project) => {
     setEditingProject(project.name);
-    setEditingName(project.displayName);
+    setEditingName(getProjectFolderName(project.fullPath) || project.displayName);
   };
 
   const cancelEditing = () => {
@@ -900,8 +908,8 @@ function Sidebar({
                               ) : (
                                 <>
                                   <div className="flex items-center justify-between min-w-0 flex-1">
-                                    <h3 className="text-sm font-medium text-foreground truncate">
-                                      {project.displayName}
+                                    <h3 className="text-sm font-medium text-foreground truncate" title={project.fullPath}>
+                                      {getProjectFolderName(project.fullPath) || project.displayName}
                                     </h3>
                                     {tasksEnabled && (
                                       <TaskIndicator
@@ -1059,8 +1067,8 @@ function Sidebar({
                             </div>
                           ) : (
                             <div>
-                              <div className="text-sm font-semibold truncate text-foreground" title={project.displayName}>
-                                {project.displayName}
+                              <div className="text-sm font-semibold truncate text-foreground" title={project.fullPath}>
+                                {getProjectFolderName(project.fullPath) || project.displayName}
                               </div>
                               <div className="text-xs text-muted-foreground">
                                 {(() => {
@@ -1068,11 +1076,6 @@ function Sidebar({
                                   const hasMore = project.sessionMeta?.hasMore !== false;
                                   return hasMore && sessionCount >= 5 ? `${sessionCount}+` : sessionCount;
                                 })()}
-                                {project.fullPath !== project.displayName && (
-                                  <span className="ml-1 opacity-60" title={project.fullPath}>
-                                    • {project.fullPath.length > 25 ? '...' + project.fullPath.slice(-22) : project.fullPath}
-                                  </span>
-                                )}
                               </div>
                             </div>
                           )}

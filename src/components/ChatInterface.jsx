@@ -1902,8 +1902,9 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
   const scrollContainerRef = useRef(null);
   const isLoadingSessionRef = useRef(false); // Track session loading to prevent multiple scrolls
   const isLoadingMoreRef = useRef(false);
-  const topLoadLockRef = useRef(false);
   const pendingScrollRestoreRef = useRef(null);
+  const lastMessageIdRef = useRef(null); // Track last message ID to distinguish pagination from new messages
+  const prevExternalUpdateRef = useRef(0); // Track previous externalMessageUpdate to detect actual changes
   // Streaming throttle buffers
   const streamBufferRef = useRef('');
   const streamTimerRef = useRef(null);
@@ -2408,6 +2409,8 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
       }
     } catch (error) {
       console.error('Error loading session messages:', error);
+      // Stop pagination on error to prevent infinite loading loops
+      setHasMoreMessages(false);
       return [];
     } finally {
       if (isInitialLoad) {
@@ -2952,13 +2955,13 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
   }, []);
 
   const loadOlderMessages = useCallback(async (container) => {
-    if (!container || isLoadingMoreRef.current || isLoadingMoreMessages) return false;
+    // Use state to prevent concurrent requests
+    if (!container || isLoadingMoreMessages) return false;
     if (!hasMoreMessages || !selectedSession || !selectedProject) return false;
 
     const sessionProvider = selectedSession.__provider || 'claude';
     if (sessionProvider === 'cursor') return false;
 
-    isLoadingMoreRef.current = true;
     const previousScrollHeight = container.scrollHeight;
     const previousScrollTop = container.scrollTop;
 
@@ -2977,32 +2980,30 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
         };
         // Prepend new messages to the existing ones
         setSessionMessages(prev => [...moreMessages, ...prev]);
+        return true;
+      } else {
+        // No more messages returned - stop trying to load more
+        setHasMoreMessages(false);
+        return false;
       }
-      return true;
-    } finally {
-      isLoadingMoreRef.current = false;
+    } catch (error) {
+      console.error('Error in loadOlderMessages:', error);
+      return false;
     }
   }, [hasMoreMessages, isLoadingMoreMessages, selectedSession, selectedProject, loadSessionMessages]);
 
-  // Handle scroll events to detect when user manually scrolls up and load more messages
-  const handleScroll = useCallback(async () => {
-    if (scrollContainerRef.current) {
-      const container = scrollContainerRef.current;
-      const nearBottom = isNearBottom();
-      setIsUserScrolledUp(!nearBottom);
-      
-      // Check if we should load more messages (scrolled near top)
-      const scrolledNearTop = container.scrollTop < 100;
-      if (!scrolledNearTop) {
-        topLoadLockRef.current = false;
-      } else if (!topLoadLockRef.current) {
-        const didLoad = await loadOlderMessages(container);
-        if (didLoad) {
-          topLoadLockRef.current = true;
-        }
-      }
-    }
-  }, [isNearBottom, loadOlderMessages]);
+  // Handle scroll events to detect when user manually scrolls up
+  const handleScroll = useCallback(() => {
+    if (!scrollContainerRef.current) return;
+    const nearBottom = isNearBottom();
+    setIsUserScrolledUp(!nearBottom);
+  }, [isNearBottom]);
+
+  // Handler for "Load older messages" button
+  const handleLoadOlderMessages = useCallback(() => {
+    if (!scrollContainerRef.current || isLoadingMoreMessages) return;
+    loadOlderMessages(scrollContainerRef.current);
+  }, [loadOlderMessages, isLoadingMoreMessages]);
 
   // Restore scroll position after paginated messages render
   useLayoutEffect(() => {
@@ -3013,6 +3014,7 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
     const newScrollHeight = container.scrollHeight;
     const scrollDiff = newScrollHeight - height;
 
+    // Restore scroll position synchronously to prevent flickering
     container.scrollTop = top + Math.max(scrollDiff, 0);
     pendingScrollRestoreRef.current = null;
   }, [chatMessages.length]);
@@ -3140,38 +3142,50 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
   // This triggers when App.jsx detects a JSONL file change for the currently-viewed session
   // Only reloads if the session is NOT active (respecting Session Protection System)
   useEffect(() => {
-    if (externalMessageUpdate > 0 && selectedSession && selectedProject) {
-      const reloadExternalMessages = async () => {
-        try {
-          const provider = localStorage.getItem('selected-provider') || 'claude';
+    // Only reload if externalMessageUpdate actually increased (not just effect re-running)
+    const isActualUpdate = externalMessageUpdate > prevExternalUpdateRef.current;
+    prevExternalUpdateRef.current = externalMessageUpdate;
 
-          if (provider === 'cursor') {
-            // Reload Cursor messages from SQLite
-            const projectPath = selectedProject.fullPath || selectedProject.path;
-            const converted = await loadCursorSessionMessages(projectPath, selectedSession.id);
-            setSessionMessages([]);
-            setChatMessages(converted);
-          } else {
-            // Reload Claude/Codex messages from API/JSONL
-            const messages = await loadSessionMessages(selectedProject.name, selectedSession.id, false, selectedSession.__provider || 'claude');
-            setSessionMessages(messages);
-            // convertedMessages will be automatically updated via useMemo
-
-            // Smart scroll behavior: only auto-scroll if user is near bottom
-            const shouldAutoScroll = autoScrollToBottom && isNearBottom();
-            if (shouldAutoScroll) {
-              setTimeout(() => scrollToBottom(), 200);
-            }
-            // If user scrolled up, preserve their position (they're reading history)
-          }
-        } catch (error) {
-          console.error('Error reloading messages from external update:', error);
-        }
-      };
-
-      reloadExternalMessages();
+    if (!isActualUpdate || !selectedSession || !selectedProject) {
+      return;
     }
-  }, [externalMessageUpdate, selectedSession, selectedProject, loadCursorSessionMessages, loadSessionMessages, isNearBottom, autoScrollToBottom, scrollToBottom]);
+
+    // Skip reload if user is loading more messages or has scrolled up to read history
+    // This prevents overwriting paginated messages that user loaded
+    if (isLoadingMoreMessages || isUserScrolledUp) {
+      return;
+    }
+
+    const reloadExternalMessages = async () => {
+      try {
+        const provider = localStorage.getItem('selected-provider') || 'claude';
+
+        if (provider === 'cursor') {
+          // Reload Cursor messages from SQLite
+          const projectPath = selectedProject.fullPath || selectedProject.path;
+          const converted = await loadCursorSessionMessages(projectPath, selectedSession.id);
+          setSessionMessages([]);
+          setChatMessages(converted);
+        } else {
+          // Reload Claude/Codex messages from API/JSONL
+          const messages = await loadSessionMessages(selectedProject.name, selectedSession.id, false, selectedSession.__provider || 'claude');
+          setSessionMessages(messages);
+          // convertedMessages will be automatically updated via useMemo
+
+          // Smart scroll behavior: only auto-scroll if user is near bottom
+          const shouldAutoScroll = autoScrollToBottom && isNearBottom();
+          if (shouldAutoScroll) {
+            setTimeout(() => scrollToBottom(), 200);
+          }
+          // If user scrolled up, preserve their position (they're reading history)
+        }
+      } catch (error) {
+        console.error('Error reloading messages from external update:', error);
+      }
+    };
+
+    reloadExternalMessages();
+  }, [externalMessageUpdate, selectedSession, selectedProject, loadCursorSessionMessages, loadSessionMessages, isNearBottom, autoScrollToBottom, scrollToBottom, isLoadingMoreMessages, isUserScrolledUp]);
 
   // When the user navigates to a specific session, clear any pending "new session" marker.
   useEffect(() => {
@@ -4204,40 +4218,35 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
     }
   });
 
+  // Auto-scroll to bottom ONLY when a new message is added at the END (not pagination)
   useEffect(() => {
-    // Auto-scroll to bottom when new messages arrive
-    if (scrollContainerRef.current && chatMessages.length > 0) {
-      if (autoScrollToBottom) {
-        // If auto-scroll is enabled, always scroll to bottom unless user has manually scrolled up
-        if (!isUserScrolledUp) {
-          setTimeout(() => scrollToBottom(), 50); // Small delay to ensure DOM is updated
-        }
-      } else {
-        // When auto-scroll is disabled, preserve the visual position
-        const container = scrollContainerRef.current;
-        const prevHeight = scrollPositionRef.current.height;
-        const prevTop = scrollPositionRef.current.top;
-        const newHeight = container.scrollHeight;
-        const heightDiff = newHeight - prevHeight;
+    if (!scrollContainerRef.current || chatMessages.length === 0) return;
 
-        // If content was added above the current view, adjust scroll position
-        if (heightDiff > 0 && prevTop > 0) {
-          container.scrollTop = prevTop + heightDiff;
-        }
-      }
+    const currentLastMessageId = chatMessages[chatMessages.length - 1]?.id;
+    const previousLastMessageId = lastMessageIdRef.current;
+
+    // Check if this is a NEW message at the end (not pagination which adds to the beginning)
+    const isNewMessageAtEnd = previousLastMessageId !== null &&
+                              currentLastMessageId !== previousLastMessageId;
+
+    // Update the ref for next comparison
+    lastMessageIdRef.current = currentLastMessageId;
+
+    // Only auto-scroll when a NEW message is added at the END
+    if (isNewMessageAtEnd && autoScrollToBottom && !isUserScrolledUp) {
+      setTimeout(() => scrollToBottom(), 50);
     }
-  }, [chatMessages.length, isUserScrolledUp, scrollToBottom, autoScrollToBottom]);
+  }, [chatMessages, isUserScrolledUp, autoScrollToBottom, scrollToBottom]);
 
   // Scroll to bottom when messages first load after session switch
   useEffect(() => {
     if (scrollContainerRef.current && chatMessages.length > 0 && !isLoadingSessionRef.current) {
-      // Only scroll if we're not in the middle of loading a session
-      // This prevents the "double scroll" effect during session switching
+      // Reset lastMessageIdRef for the new session
+      lastMessageIdRef.current = chatMessages[chatMessages.length - 1]?.id || null;
       // Reset scroll state when switching sessions
       setIsUserScrolledUp(false);
       setTimeout(() => {
         scrollToBottom();
-        // After scrolling, the scroll event handler will naturally set isUserScrolledUp based on position
       }, 200); // Delay to ensure full rendering
     }
   }, [selectedSession?.id, selectedProject?.name]); // Only trigger when session/project changes
@@ -4296,10 +4305,12 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
           const data = await response.json();
           setTokenBudget(data);
         } else {
+          // 404 is expected for sessions without token usage data - silently handle
           setTokenBudget(null);
         }
       } catch (error) {
-        console.error('Failed to fetch initial token usage:', error);
+        // Network errors or other issues - silently handle
+        setTokenBudget(null);
       }
     };
 
@@ -5159,15 +5170,17 @@ function ChatInterface({ selectedProject, selectedSession, ws, sendMessage, mess
               </div>
             )}
             
-            {/* Indicator showing there are more messages to load */}
+            {/* Button to load older messages */}
             {hasMoreMessages && !isLoadingMoreMessages && (
-              <div className="text-center text-gray-500 dark:text-gray-400 text-sm py-2 border-b border-gray-200 dark:border-gray-700">
-                {totalMessages > 0 && (
-                  <span>
-                    {t('session.messages.showingOf', { shown: sessionMessages.length, total: totalMessages })} •
-                    <span className="text-xs">{t('session.messages.scrollToLoad')}</span>
-                  </span>
-                )}
+              <div className="text-center py-3 border-b border-gray-200 dark:border-gray-700">
+                <button
+                  onClick={handleLoadOlderMessages}
+                  className="px-4 py-1.5 text-sm bg-gray-100 dark:bg-gray-700 hover:bg-gray-200 dark:hover:bg-gray-600 text-gray-700 dark:text-gray-300 rounded-md transition-colors"
+                >
+                  {totalMessages > 0
+                    ? t('session.messages.loadOlderWithCount', { shown: sessionMessages.length, total: totalMessages })
+                    : t('session.messages.loadOlder')}
+                </button>
               </div>
             )}
             

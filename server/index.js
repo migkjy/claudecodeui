@@ -74,7 +74,7 @@ import projectsRoutes, { WORKSPACES_ROOT, validateWorkspacePath } from './routes
 import cliAuthRoutes from './routes/cli-auth.js';
 import userRoutes from './routes/user.js';
 import codexRoutes from './routes/codex.js';
-import { initializeDatabase } from './database/db.js';
+import { initializeDatabase, userDb } from './database/db.js';
 import { validateApiKey, authenticateToken, authenticateWebSocket } from './middleware/auth.js';
 
 // File system watcher for projects folder
@@ -573,6 +573,86 @@ app.get('/api/browse-filesystem', authenticateToken, async (req, res) => {
     } catch (error) {
         console.error('Error browsing filesystem:', error);
         res.status(500).json({ error: 'Failed to browse filesystem' });
+    }
+});
+
+// Get available drives (Windows only)
+app.get('/api/drives', authenticateToken, async (req, res) => {
+    try {
+        if (os.platform() !== 'win32') {
+            // On Unix-like systems, return root directory
+            return res.json({
+                drives: [{ letter: '/', path: '/', label: 'Root' }],
+                platform: os.platform()
+            });
+        }
+
+        // On Windows, enumerate available drives
+        const drives = [];
+        const { exec } = await import('child_process');
+        const { promisify } = await import('util');
+        const execAsync = promisify(exec);
+
+        try {
+            // Use wmic to get drive information
+            const { stdout } = await execAsync('wmic logicaldisk get caption,volumename,drivetype', {
+                encoding: 'utf8',
+                timeout: 5000
+            });
+
+            const lines = stdout.trim().split('\n').slice(1); // Skip header
+            for (const line of lines) {
+                const parts = line.trim().split(/\s{2,}/);
+                if (parts.length >= 1 && parts[0]) {
+                    const driveLetter = parts[0].trim();
+                    const driveType = parts.length >= 2 ? parseInt(parts[1]) : 3;
+                    const volumeName = parts.length >= 3 ? parts[2]?.trim() : '';
+
+                    // DriveType: 2=Removable, 3=Local, 4=Network, 5=CD-ROM
+                    if (driveType >= 2 && driveType <= 4) {
+                        // Verify drive is accessible
+                        try {
+                            await fs.promises.access(driveLetter + '\\');
+                            drives.push({
+                                letter: driveLetter,
+                                path: driveLetter + '\\',
+                                label: volumeName || driveLetter,
+                                type: driveType === 2 ? 'removable' : driveType === 4 ? 'network' : 'local'
+                            });
+                        } catch (err) {
+                            // Drive not accessible, skip
+                        }
+                    }
+                }
+            }
+        } catch (wmicError) {
+            console.warn('wmic failed, falling back to drive letter enumeration:', wmicError.message);
+            // Fallback: check common drive letters
+            const letters = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+            for (const letter of letters) {
+                const drivePath = letter + ':\\';
+                try {
+                    await fs.promises.access(drivePath);
+                    drives.push({
+                        letter: letter + ':',
+                        path: drivePath,
+                        label: letter + ':',
+                        type: 'local'
+                    });
+                } catch (err) {
+                    // Drive doesn't exist or not accessible
+                }
+            }
+        }
+
+        res.json({
+            drives: drives.sort((a, b) => a.letter.localeCompare(b.letter)),
+            platform: os.platform()
+        });
+
+    } catch (error) {
+        console.error('Error getting drives:', error);
+        res.status(500).json({ error: 'Failed to get drives' });
     }
 });
 
@@ -1804,6 +1884,11 @@ async function startServer() {
     try {
         // Initialize authentication database
         await initializeDatabase();
+
+        // Sync credentials from environment variables if set
+        if (process.env.AUTH_USERNAME && process.env.AUTH_PASSWORD) {
+            await userDb.syncFromEnv(process.env.AUTH_USERNAME, process.env.AUTH_PASSWORD);
+        }
 
         // Check if running in production mode (dist folder exists)
         const distIndexPath = path.join(__dirname, '../dist/index.html');
